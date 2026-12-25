@@ -39,13 +39,14 @@
       min-height: 100vh;
       min-height: 100dvh;
       background: linear-gradient(180deg, #12162a 0%, var(--bg) 42%);
-      display: flex;
+      display: none;
       flex-direction: column;
       position: relative;
       border-left: 1px solid var(--border);
       border-right: 1px solid var(--border);
       overflow-x: hidden;
     }
+    .app.auth-ready { display: flex; }
     .app.in-booth {
       background: radial-gradient(circle at 50% 18%, #4d1b7a 0%, #241046 52%, #110924 100%);
     }
@@ -698,9 +699,64 @@
       .roulette-backdrop.room-mode .roulette-bet { min-height:34px; }
     }
 
+  .auth-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: radial-gradient(circle at 50% 20%, #2d1654 0%, #0b0d17 70%);
+}
+.auth-gate.hidden {
+  display: none;
+}
+.auth-card {
+  width: 100%;
+  max-width: 360px;
+  background: #141829;
+  border: 1px solid rgba(245, 196, 81, 0.45);
+  border-radius: 20px;
+  padding: 24px 20px;
+  text-align: center;
+  color: #f5f7ff;
+}
+.auth-logo {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid #f5c451;
+  margin: 0 auto 12px;
+  display: block;
+}
+.auth-sub {
+  font-size: 13px;
+  color: #9aa3c7;
+  margin: 6px 0 18px;
+  line-height: 1.5;
+}
+.auth-status {
+  font-size: 12px;
+  color: #fde68a;
+  margin-bottom: 12px;
+  min-height: 18px;
+}
+
   </style>
 </head>
 <body>
+  <div class="auth-gate" id="authGate">
+    <div class="auth-card">
+      <img class="auth-logo" src="icon-192.png" alt="Bye Brother Party" />
+      <h2 style="margin:0;color:#f5c451;font-size:20px;">Bye Brother Party</h2>
+      <p class="auth-sub">অ্যাপে প্রবেশ করতে আগে Google অ্যাকাউন্ট দিয়ে সাইন-ইন করুন।</p>
+      <div class="auth-status" id="authGateStatus">অ্যাকাউন্ট যাচাই হচ্ছে...</div>
+      <button class="btn gold block" id="authGateLoginBtn" type="button" onclick="loginGoogleAccount()">Google দিয়ে লগইন করুন</button>
+    </div>
+  </div>
+
   <div class="ship-cinema" id="shipCinema" data-kind="">
     <video class="ship-video" id="shipVideo" playsinline preload="metadata"></video>
     <div class="cinema-top">
@@ -3703,6 +3759,21 @@ if (cinema) cinema.dataset.kind = kind;
 
   </script>
 
+  <script>
+    function applyAuthGate(user) {
+      const gate = document.getElementById('authGate');
+      const app = document.getElementById('appRoot');
+      const status = document.getElementById('authGateStatus');
+      const btn = document.getElementById('authGateLoginBtn');
+      const signedIn = Boolean(user);
+      if (gate) gate.classList.toggle('hidden', signedIn);
+      if (app) app.classList.toggle('auth-ready', signedIn);
+      if (status) status.textContent = signedIn ? '' : 'লগইন ছাড়া অ্যাপ দেখা যাবে না।';
+      if (btn) btn.disabled = signedIn;
+    }
+    window.__applyAuthGate = applyAuthGate;
+  </script>
+
   <script type="module">
     import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
     import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
@@ -3837,6 +3908,7 @@ if (cinema) cinema.dataset.kind = kind;
     window.signOutGoogleAccount = () => signOut(auth);
     onAuthStateChanged(auth, user => {
       window.__fbUser = user || null;
+      window.__applyAuthGate?.(user);
       const name = document.getElementById('hdrName');
       const avatar = document.getElementById('hdrAvatar');
       const login = document.getElementById('googleLoginBtn');
