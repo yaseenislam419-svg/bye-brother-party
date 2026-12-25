@@ -377,8 +377,6 @@
     .room-game-shortcut span:last-child { transform:translateY(-2px); }
     .quick-circle-row { gap:24px; justify-content:center; }
     .quick-circle-btn { min-width:76px; }
-    .settings-section { display:flex; flex-direction:column; gap:9px; }
-    .settings-row { padding:12px 10px; border:1px solid var(--border); border-radius:11px; background:rgba(255,255,255,.035); min-height:48px; }
     .room-popup.admin-anchor { bottom:auto; left:12px; right:12px; max-height:48vh; overflow-y:auto; }
     .waiting-area { margin:8px 0 10px; padding:9px; border:1px dashed rgba(245,196,81,.4); border-radius:12px; background:rgba(10,8,25,.28); }
     .waiting-title { font-size:11px; font-weight:800; color:#fde68a; margin-bottom:7px; }
@@ -460,8 +458,7 @@
     #wallet-exchange .exchange-wallet-card .exchange-hint{font-size:11px;color:#64748b;line-height:1.45;margin:8px 0 12px}
     #wallet-exchange .exchange-wallet-card .exchange-return{border-top:1px solid #e5e7eb;margin-top:16px;padding-top:14px}
     #wallet-exchange .exchange-wallet-card .exchange-return strong{color:#172033}
-    .booth-minimized-bubble{z-index:9999;pointer-events:auto;touch-action:none}
-    .booth-minimized-bubble { position:fixed; z-index:94; right:18px; bottom:22px; width:58px; height:58px; border-radius:50%; display:none; align-items:center; justify-content:center; border:2px solid #fff; background:linear-gradient(135deg,var(--accent),#6c63ff); color:#fff; font-size:25px; box-shadow:0 8px 28px rgba(0,0,0,.45); cursor:pointer; }
+    .booth-minimized-bubble { position:fixed; z-index:9999; right:18px; bottom:22px; width:58px; height:58px; border-radius:50%; display:none; align-items:center; justify-content:center; border:2px solid #fff; background:linear-gradient(135deg,var(--accent),#6c63ff); color:#fff; font-size:25px; box-shadow:0 8px 28px rgba(0,0,0,.45); cursor:pointer; pointer-events:auto; touch-action:none; }
     .booth-minimized-bubble.show { display:flex; }
 
     /* StarLive live-table roulette */
@@ -1395,7 +1392,7 @@
       if (!preview) return;
       if (imageUrl) {
         preview.classList.add('has-image');
-        preview.innerHTML = `<img src="${imageUrl}" alt="আপলোড করা বোটের ছবি"><span class="upload-success">✓ ছবি আপলোড হয়েছে</span>`;
+        preview.innerHTML = `<img src="${escapeHtml(imageUrl)}" alt="আপলোড করা বোটের ছবি"><span class="upload-success">✓ ছবি আপলোড হয়েছে</span>`;
         preview.setAttribute('for', 'boothImgInput');
       } else {
         preview.classList.remove('has-image');
@@ -1595,11 +1592,13 @@
       try { await saveBoothTemplate(title, boothImage); } catch (_) { return showBoothErr('বোটের তথ্য সেভ করা যায়নি। আবার চেষ্টা করুন।'); }
 
       const id = Date.now() + Math.floor(Math.random() * 1000);
-      state.booths.push({
+      const newBooth = {
         id, title, host: state.name, hostDp: state.dpUrl, hostUserId: state.userId,
         code: String(Math.floor(1000000 + Math.random() * 9000000)),
         imgUrl: boothImage, status: 'live', roomColor: '#4d1b7a', roomPassword: '', admins: [], seats: Array(12).fill(null), seatLocks: Array(12).fill(false), waitingUsers: []
-      });
+      };
+      state.booths.push(newBooth);
+      window.__fbSync?.saveBooth(newBooth);
 
       inp.value = ''; imgInp.value = ''; state.pendingBoothImg = ''; renderBoothUploadPreview('');
       state.activeBoothId = id; state.micMuted = false; state.allMuted = false; state.roomFeedTab = 'all';
@@ -1656,6 +1655,7 @@
       }
       booth.seats = (booth.seats || []).map(seat => seat && seat.name === state.name ? null : seat);
       booth.waitingUsers = (booth.waitingUsers || []).filter(user => user.name !== state.name);
+      window.__fbSync?.saveBooth(booth);
       state.activeBoothId = null;
       state.micMuted = false;
       state.allMuted = false;
@@ -1669,6 +1669,7 @@
 
     function closeBooth(id) {
       state.booths = state.booths.filter(b => b.id !== id && b.status === 'live');
+      window.__fbSync?.removeBooth(id);
       if (state.activeBoothId === id) state.activeBoothId = null;
       if (state.minimizedBoothId === id) state.minimizedBoothId = null;
       state.micMuted = false; state.allMuted = false;
@@ -1694,6 +1695,7 @@
         joined.waitingUsers = joined.waitingUsers || [];
         if (!joined.seats.some(u => u && u.name === state.name) && !joined.waitingUsers.some(u => u.name === state.name)) {
           joined.waitingUsers.push({ name: state.name, dpUrl: state.dpUrl, userId: state.userId });
+          window.__fbSync?.saveBooth(joined);
         }
       }
       closeShipCinema(); closeRoomPopups();
@@ -1747,6 +1749,9 @@
     let rouletteWinningNumber = null;
     let rouletteRoundSpotlight = [];
     let roulettePopupTimer = null;
+    let rouletteSessionId = 0;
+    let rouletteSpinTimeout = null;
+    let rouletteResetTimeout = null;
     const ROULETTE_BET_KEYS = ['n0','dozen1','dozen2','dozen3','red','black','odd','even'];
     let ROULETTE_ORDER = [0, ...Array.from({length:36}, (_, i) => i + 1)];
     function shuffleRouletteOrder() {
@@ -1803,11 +1808,16 @@
     }
 
     function closeRoulette() {
+      rouletteSessionId += 1;
+      rouletteBusy = false;
       document.getElementById('rouletteBackdrop').classList.remove('open', 'room-mode');
       hideRouletteResultPopup();
       const resultEl = document.getElementById('rouletteResult');
       if (resultEl) resultEl.textContent = 'রুলেট বন্ধ আছে';
+      if (rouletteClock) { clearInterval(rouletteClock); rouletteClock = null; }
       if (rouletteTickTimer) { clearInterval(rouletteTickTimer); rouletteTickTimer = null; }
+      if (rouletteSpinTimeout) { clearTimeout(rouletteSpinTimeout); rouletteSpinTimeout = null; }
+      if (rouletteResetTimeout) { clearTimeout(rouletteResetTimeout); rouletteResetTimeout = null; }
       if (rouletteAudio && rouletteAudio.state !== 'closed') { try { rouletteAudio.suspend(); } catch (_) {} }
     }
 
@@ -1887,7 +1897,6 @@
       state.coinBalance = rouletteBalance; try { localStorage.setItem('sl_coin_balance', String(state.coinBalance)); } catch (_) {}
       renderCoinBalance();
       window.__fbSync?.saveWallet(state.coinBalance, state.exchangeWalletBalance);
-      window.__fbSync?.saveWallet(state.coinBalance, state.exchangeWalletBalance);
       const names = {n0:'০',dozen1:'১–১২',dozen2:'১৩–২৪',dozen3:'২৫–৩৬',red:'লাল',black:'কালো',odd:'বিজোড়',even:'জোড়'};
       document.getElementById('roulettePickedNote').textContent = `নির্বাচিত: ${Object.keys(rouletteBets).filter(k=>rouletteBets[k]>0).map(k=>names[k]).join(' + ')} • কয়েন ${rouletteBets[key].toLocaleString()}`;
       rouletteTone(620, .07, .035);
@@ -1898,7 +1907,7 @@
       if (roulettePhase !== 'betting') return;
       rouletteBalance += Object.values(rouletteBets).reduce((a,b)=>a+b,0);
       state.coinBalance = rouletteBalance; try { localStorage.setItem('sl_coin_balance', String(state.coinBalance)); } catch (_) {}
-      renderCoinBalance();
+      persistWallets();
       rouletteBets = {};
       document.getElementById('roulettePickedNote').textContent = 'উপরের যেকোনো ২টি রেঞ্জ, ০ ঐচ্ছিক; নিচের ৪টি সবসময় খোলা';
       renderRouletteTable();
@@ -1988,76 +1997,16 @@
     }
 
 
-    function pickRouletteNumberSoftBias(bets = {}) {
-      const numbers = Array.from({ length: 37 }, (_, n) => n);
-      const entries = Object.entries(bets || {}).filter(([, amt]) => Number(amt) > 0);
-      if (!entries.length) return Math.floor(Math.random() * 37);
-
-      const mults = { n0: 36, dozen1: 3, dozen2: 3, dozen3: 3, red: 2, black: 2, odd: 2, even: 2 };
-      const exposures = numbers.map((n) => {
-        let risk = 0;
-        if (n === 0) {
-          risk += (Number(bets.n0) || 0) * mults.n0;
-        } else {
-          const dozenKey = n <= 12 ? 'dozen1' : n <= 24 ? 'dozen2' : 'dozen3';
-          const colorKey = ROULETTE_REDS.has(n) ? 'red' : 'black';
-          const parityKey = n % 2 === 0 ? 'even' : 'odd';
-          risk += (Number(bets[dozenKey]) || 0) * mults[dozenKey];
-          risk += (Number(bets[colorKey]) || 0) * mults[colorKey];
-          risk += (Number(bets[parityKey]) || 0) * mults[parityKey];
-        }
-        return risk;
-      });
-
-      const maxRisk = Math.max(...exposures, 0);
-      if (maxRisk <= 0) return Math.floor(Math.random() * 37);
-
-      const subtleBias = 0.85;
-      const minFloor = 0.18;
-
-      const weights = exposures.map((risk) => {
-        const ratio = risk / maxRisk;
-        const factor = 1 / (1 + subtleBias * ratio * 2.4);
-        return Math.max(minFloor, factor);
-      });
-
-      const totalWeight = weights.reduce((a, b) => a + b, 0);
-      let r = Math.random() * totalWeight;
-      for (let i = 0; i < numbers.length; i++) {
-        r -= weights[i];
-        if (r <= 0) return numbers[i];
-      }
-      return numbers[numbers.length - 1];
+    function pickRouletteNumberSoftBias() {
+      // The UI describes roulette results as random. Every number stays equally likely;
+      // the player's bets never influence the outcome.
+      return Math.floor(Math.random() * 37);
     }
 
-    function pickGradySlotSoftBias(slots, bets = {}) {
-      const entries = Object.entries(bets || {}).filter(([, amt]) => Number(amt) > 0);
-      if (!entries.length) return Math.floor(Math.random() * slots.length);
-
-      const exposures = slots.map((slot) => {
-        const amt = Number(bets[slot.id] || 0);
-        return amt * Number(slot.mult || 1);
-      });
-
-      const maxRisk = Math.max(...exposures, 0);
-      if (maxRisk <= 0) return Math.floor(Math.random() * slots.length);
-
-      const subtleBias = 0.85;
-      const minFloor = 0.18;
-
-      const weights = exposures.map((risk) => {
-        const ratio = risk / maxRisk;
-        const factor = 1 / (1 + subtleBias * ratio * 2.4);
-        return Math.max(minFloor, factor);
-      });
-
-      const totalWeight = weights.reduce((a, b) => a + b, 0);
-      let r = Math.random() * totalWeight;
-      for (let i = 0; i < slots.length; i++) {
-        r -= weights[i];
-        if (r <= 0) return slots[i].id;
-      }
-      return slots[slots.length - 1].id;
+    function pickGradySlotSoftBias(slots) {
+      // Fair demo draw: every slot has the same probability, independent of bets.
+      if (!Array.isArray(slots) || slots.length === 0) return null;
+      return slots[Math.floor(Math.random() * slots.length)].id;
     }
 
     function autoSpinRoulette() {
@@ -2077,9 +2026,14 @@
       const currentAngle = ((rouletteRotation%360)+360)%360;
       const alignment = (targetAngle-currentAngle+360)%360;
       rouletteRotation += extraTurns*360+alignment;
+      const sessionId = ++rouletteSessionId;
+      if (rouletteSpinTimeout) { clearTimeout(rouletteSpinTimeout); rouletteSpinTimeout = null; }
+      if (rouletteResetTimeout) { clearTimeout(rouletteResetTimeout); rouletteResetTimeout = null; }
       const wheel = document.getElementById('rouletteWheel');
       wheel.classList.add('spinning'); wheel.style.transform = `rotate(${rouletteRotation}deg)`;
-      setTimeout(() => {
+      rouletteSpinTimeout = setTimeout(() => {
+        rouletteSpinTimeout = null;
+        if (sessionId !== rouletteSessionId) return;
         if (rouletteTickTimer) { clearInterval(rouletteTickTimer); rouletteTickTimer = null; }
         rouletteBusy = false;
         const colorKey = number===0 ? 'green' : ROULETTE_REDS.has(number) ? 'red' : 'black';
@@ -2105,7 +2059,9 @@
         rouletteHistory.unshift(number); rouletteHistory = rouletteHistory.slice(0,12);
         renderRouletteHistory();
 
-        setTimeout(() => {
+        rouletteResetTimeout = setTimeout(() => {
+          rouletteResetTimeout = null;
+          if (sessionId !== rouletteSessionId) return;
           hideRouletteResultPopup();
           rouletteRound++; rouletteSeconds=30; roulettePhase='betting'; rouletteBets={}; rouletteWinningNumber=null; rouletteRoundSpotlight=[];
           document.querySelectorAll('.roulette-number').forEach(node => node.classList.remove('winner'));
@@ -2133,8 +2089,8 @@
       recordAdminGameTransaction('Roulette', roundWager, won, `ফলাফল ${number}`);
       rouletteBalance += won;
       rouletteWon += won;
-      state.coinBalance = rouletteBalance; try { localStorage.setItem('sl_coin_balance', String(state.coinBalance)); } catch (_) {}
-      renderCoinBalance();
+      state.coinBalance = rouletteBalance;
+      persistWallets();
       if (won) {
         if (document.getElementById('rouletteBackdrop')?.classList.contains('open')) { rouletteTone(1040,.22,.09); setTimeout(() => { if (document.getElementById('rouletteBackdrop')?.classList.contains('open')) rouletteTone(1480,.28,.08); }, 170); }
         document.getElementById('rouletteResult').textContent += ` • জিতেছেন ${won.toLocaleString()} কয়েন`;
@@ -2164,6 +2120,7 @@
       if (!user) return;
       booth.seats[seatIndex] = user;
       booth.waitingUsers.splice(waitIndex, 1);
+      window.__fbSync?.saveBooth(booth);
       state.selectedAdminSeat = null;
       closeRoomPopups();
       renderBooths(); renderRoomFeed();
@@ -2266,7 +2223,7 @@
           <strong>${escapeHtml(seat.name)}</strong>
           <div class="admin-target-note">Seat ${i + 1} ${locked ? '• 🔒 লক করা' : ''}</div>
           <div class="admin-actions">
-            ${isBoothOwner(booth) ? `<button class="btn gold" style="grid-column:1/-1" onclick="toggleBoothAdmin(decodeURIComponent('${encodeURIComponent(seat.name)}'))">${(booth.admins||[]).includes(seat.name) ? '👑 অ্যাডমিন বাতিল করুন' : '🛡️ অ্যাডমিন বানান'}</button>` : ''}
+            ${isBoothOwner(booth) ? `<button class="btn gold" style="grid-column:1/-1" data-seat-name="${escapeHtml(seat.name)}" onclick="toggleBoothAdmin(this.dataset.seatName)">${(booth.admins||[]).includes(seat.name) ? '👑 অ্যাডমিন বাতিল করুন' : '🛡️ অ্যাডমিন বানান'}</button>` : ''}
             <button class="btn danger" onclick="adminKickSelected()">🚫 ২৪ ঘণ্টা কিক (Beta Test)</button>
             <button class="btn danger" onclick="adminRemoveSelected()">সিট খালি করুন</button>
             <button class="btn" onclick="adminMoveSelected(-1)">⬆️ উপরে তুলুন</button>
@@ -2287,6 +2244,7 @@
         booth.admins.push(name);
         toast(`${name}-কে বোট অ্যাডমিন করা হয়েছে`);
       }
+      window.__fbSync?.saveBooth(booth);
       renderAdminPanel(); renderBooths();
     }
 
@@ -2297,6 +2255,7 @@
       state.kickedUsers[kicked.name] = Date.now() + 24 * 60 * 60 * 1000;
       booth.seats[i] = null;
       if (booth.seatLocks) booth.seatLocks[i] = false;
+      window.__fbSync?.saveBooth(booth);
       state.roomLogs.unshift({ type:'sys', text:`${kicked.name} কে ২৪ ঘণ্টার জন্য বোট থেকে কিক করা হয়েছে।` });
       state.selectedAdminSeat = null;
       closeRoomPopups(); renderBooths(); renderRoomFeed();
@@ -2310,6 +2269,7 @@
       booth.waitingUsers = booth.waitingUsers || [];
       if (!booth.waitingUsers.some(u => u.name === removed.name)) booth.waitingUsers.push(removed);
       booth.seats[i] = null;
+      window.__fbSync?.saveBooth(booth);
       state.selectedAdminSeat = null;
       state.roomLogs.unshift({ type:'sys', text:`${removed.name} কে সিট থেকে নামিয়ে অপেক্ষমাণ তালিকায় রাখা হয়েছে।` });
       closeRoomPopups(); renderBooths(); renderRoomFeed();
@@ -2327,6 +2287,7 @@
       }
       booth.seats[target] = booth.seats[i];
       booth.seats[i] = null;
+      window.__fbSync?.saveBooth(booth);
       state.selectedAdminSeat = target;
       renderBooths(); renderAdminPanel();
       toast('আইডি সিট পরিবর্তন হয়েছে');
@@ -2337,6 +2298,7 @@
       if (!canManageBooth(booth) || !Number.isInteger(i)) return;
       booth.seatLocks = booth.seatLocks || Array(booth.seats.length).fill(false);
       booth.seatLocks[i] = !booth.seatLocks[i];
+      window.__fbSync?.saveBooth(booth);
       renderBooths(); renderAdminPanel();
       toast(booth.seatLocks[i] ? 'সিট লক করা হয়েছে' : 'সিট আনলক করা হয়েছে');
     }
@@ -2355,6 +2317,7 @@
         return;
       }
       booth.seats[idx] = { name: state.name, dpUrl: state.dpUrl, userId: state.userId };
+      window.__fbSync?.saveBooth(booth);
       state.roomLogs.unshift({ type: 'sys', text: `${state.name} Seat ${idx + 1}-এ উঠেছে।` });
       renderBooths(); renderRoomFeed();
       toast(`Seat ${idx + 1}-এ আইডি উঠেছে`);
@@ -2418,6 +2381,7 @@
     }
     function persistWallets() {
       try { localStorage.setItem('sl_coin_balance', String(state.coinBalance)); localStorage.setItem('sl_exchange_wallet_balance', String(state.exchangeWalletBalance)); } catch (_) {}
+      window.__fbSync?.saveWallet(state.coinBalance, state.exchangeWalletBalance);
       renderCoinBalance();
     }
     function exchangeToWallet() {
@@ -2517,7 +2481,7 @@
       // Deduct exactly once, then execute the selected gift action.
       state.coinBalance = balance - cost;
       try { localStorage.setItem('sl_coin_balance', String(state.coinBalance)); } catch (_) {}
-      renderCoinBalance();
+      persistWallets();
       state.selectedGift = null;
       const btn = document.getElementById('giftSendBtn');
       if (btn) btn.disabled = true;
@@ -2586,10 +2550,7 @@
       const vid = document.getElementById('shipVideo');
       const sub = document.getElementById('cinemaSub');
       const playBtn = document.getElementById('manualPlayBtn');
-      const localInput = document.getElementById('shipLocalFileInput');
-
-      if (localInput) localInput.value = '';
-      if (cinema) cinema.dataset.kind = kind;
+if (cinema) cinema.dataset.kind = kind;
 
       document.getElementById('cinemaTag').textContent = tagText;
       document.getElementById('cinemaTitle').textContent = titleText;
@@ -2767,7 +2728,7 @@
       if (!isDemoOwner()) return toast('Owner access নেই');
       const rows = (state.adminGameTransactions || []).filter(t => t.date === bangladeshDateKey());
       const csv = ['Date,Time,Game,Wager,Payout,Net,Detail', ...rows.map(t => [t.date,new Date(t.timestamp).toISOString(),t.game,t.wager,t.payout,t.net,(t.detail||'').replaceAll('"','""')].map(v => `"${String(v)}"`).join(','))].join('\n');
-      const blob = new Blob(['\\ufeff', csv], {type:'text/csv;charset=utf-8'});
+      const blob = new Blob(['\ufeff', csv], {type:'text/csv;charset=utf-8'});
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a'); a.href = url; a.download = `bye-brother-party-admin-${bangladeshDateKey()}.csv`; a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -2820,8 +2781,7 @@
       try { localStorage.setItem('sl_demo_coin_grants',JSON.stringify(state.demoCoinGrants)); } catch (_) {}
       if (id === String(state.userId)) {
         state.coinBalance += amount;
-        try { localStorage.setItem('sl_coin_balance',String(state.coinBalance)); } catch (_) {}
-        renderCoinBalance();
+        persistWallets();
         addPmNotification(`আপনার Main Wallet-এ Reseller Recharge হিসেবে ${amount.toLocaleString('en-US')} কয়েন যোগ হয়েছে। কোনো ফি কাটা হয়নি।`, 'recharge');
       }
       const idInput = document.getElementById('ownerSearchId');
@@ -2843,7 +2803,7 @@
       document.getElementById('profileModalName').textContent = user.name;
       document.getElementById('profileModalId').textContent = state.profileTarget.id;
       const av=document.getElementById('profileModalAvatar');
-      av.innerHTML=user.dpUrl?`<img src="${user.dpUrl}" alt="DP">`:escapeHtml((user.name||'U')[0].toUpperCase());
+      av.innerHTML=user.dpUrl?`<img src="${escapeHtml(user.dpUrl)}" alt="DP">`:escapeHtml((user.name||'U')[0].toUpperCase());
       const follow=document.getElementById('profileFollowBtn');
       const own=state.profileTarget.id===String(state.userId);
       follow.style.display=own?'none':'inline-flex';
@@ -2964,6 +2924,7 @@
       }
       booth.title = title;
       booth.imgUrl = imgUrl;
+      window.__fbSync?.saveBooth(booth);
       try { await saveBoothTemplate(title, imgUrl); } catch (_) { toast('এই ডিভাইসে তথ্য সেভ করা যায়নি'); }
       renderBooths();
       const status = document.getElementById('roomBoothImageStatus');
@@ -2980,6 +2941,7 @@
       const password = (field ? field.value : '').trim();
       if (password && password.length < 4) return toast('পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে');
       booth.roomPassword = password;
+      window.__fbSync?.saveBooth(booth);
       renderBooths(); openSettingsPanel();
       toast(password ? 'রুম পাসওয়ার্ড সেভ হয়েছে — রুম লক' : 'পাসওয়ার্ড খালি সেভ হয়েছে — রুম আনলক');
     }
@@ -2988,6 +2950,7 @@
       const booth = currentBooth();
       if (!isBoothOwner(booth)) return;
       booth.roomColor = color;
+      window.__fbSync?.saveBooth(booth);
       renderBooths();
       openSettingsPanel();
       toast('রুমের রং পরিবর্তন হয়েছে');
@@ -3005,6 +2968,7 @@
       }
       booth.seats = Array.from({length:count}, (_,i)=>oldSeats[i] || null);
       booth.seatLocks = Array.from({length:count}, (_,i)=>(booth.seatLocks || [])[i] || false);
+      window.__fbSync?.saveBooth(booth);
       renderBooths();
       openSettingsPanel();
       toast(`${count}টি সিট সেট করা হয়েছে`);
@@ -3161,7 +3125,7 @@
         grid.innerHTML = '';
       } else {
         grid.innerHTML = liveBooths.map(b => `
-          <div class="booth-square" style="background-image:url('${b.imgUrl}')">
+          <div class="booth-square" style="background-image:url('${escapeHtml(b.imgUrl)}')">
             <div class="booth-badge">● LIVE</div>
             <div>
               <div class="booth-name">${escapeHtml(b.title)}</div>
@@ -3189,7 +3153,7 @@
       const isSpeaking = !state.micMuted;
       const hostInitial = (current.host.trim()[0] || 'U').toUpperCase();
       const hostAv = document.getElementById('roomHostAv');
-      hostAv.innerHTML = current.hostDp ? `<img src="${current.hostDp}" alt="Host" />` : hostInitial;
+      hostAv.innerHTML = current.hostDp ? `<img src="${escapeHtml(current.hostDp)}" alt="Host" />` : hostInitial;
       hostAv.classList.toggle('speaking-ring', isSpeaking);
       document.getElementById('roomHostName').textContent = current.host;
       const lockBadge = document.getElementById('roomLockBadge');
@@ -3202,7 +3166,7 @@
         const isOwnSeat = Boolean(seat && seat.name === state.name);
         const ringClass = (seat && isOwnSeat && isSpeaking) ? 'speaking-ring' : '';
         const avContent = seat
-          ? (seat.dpUrl ? `<img src="${seat.dpUrl}" alt="DP" />` : ((seat.name || 'U')[0] || 'U').toUpperCase())
+          ? (seat.dpUrl ? `<img src="${escapeHtml(seat.dpUrl)}" alt="DP" />` : ((seat.name || 'U')[0] || 'U').toUpperCase())
           : '👑';
         const locked = Boolean(current.seatLocks && current.seatLocks[i]);
         const owner = isBoothOwner(current);
@@ -3242,8 +3206,8 @@
       const hdrAv = document.getElementById('hdrAvatar');
       const profAv = document.getElementById('profAvatar');
       if (state.dpUrl) {
-        hdrAv.innerHTML = `<img src="${state.dpUrl}" alt="DP" />`;
-        profAv.innerHTML = `<img src="${state.dpUrl}" alt="DP" />`;
+        hdrAv.innerHTML = `<img src="${escapeHtml(state.dpUrl)}" alt="DP" />`;
+        profAv.innerHTML = `<img src="${escapeHtml(state.dpUrl)}" alt="DP" />`;
       } else {
         hdrAv.textContent = initial;
         profAv.textContent = initial;
@@ -3317,6 +3281,9 @@
     let gradyPhase = 'betting'; // 'betting' | 'spinning' | 'highlight'
     let gradyBets = {}; // { slotId: totalAmount }
     let gradyHistory = ['🥪', '🍌', '🥭', '🥭', '🍎', '🥭'];
+    let gradySessionId = 0;
+    let gradyChaseTimeout = null;
+    let gradyResetTimeout = null;
 
     function formatGradyNum(n) {
       if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
@@ -3338,6 +3305,8 @@
     }
 
     function closeGradyGame() {
+      gradySessionId += 1;
+      gradyPhase = 'betting';
       const layer = document.getElementById('gradyBackdrop');
       if (layer) {
         layer.classList.remove('open', 'room-mode');
@@ -3347,6 +3316,17 @@
         clearInterval(gradyTimerHandle);
         gradyTimerHandle = null;
       }
+      if (gradyChaseTimeout) {
+        clearTimeout(gradyChaseTimeout);
+        gradyChaseTimeout = null;
+      }
+      if (gradyResetTimeout) {
+        clearTimeout(gradyResetTimeout);
+        gradyResetTimeout = null;
+      }
+      document.querySelectorAll('.grady-cell.chasing, .grady-cell.winner-highlight').forEach(el => {
+        el.classList.remove('chasing', 'winner-highlight');
+      });
     }
 
     // Grady sound effects are synthesized locally with Web Audio; no audio files or network needed.
@@ -3418,7 +3398,7 @@
       // Keep the existing demo top-up button connected to the same wallet.
       state.coinBalance = Math.max(0, Number(state.coinBalance) || 0) + 10000;
       try { localStorage.setItem('sl_coin_balance', String(state.coinBalance)); } catch (_) {}
-      renderCoinBalance();
+      persistWallets();
       renderGradyBalance();
       const status = document.getElementById('gradyStatus');
       if (status) status.textContent = '১০,০০০ ডেমো কয়েন Main Wallet-এ যোগ করা হয়েছে!';
@@ -3579,7 +3559,11 @@
       const spinWeights = Array.from({length: totalSteps}, (_, i) => 0.65 + Math.pow((i + 1) / totalSteps, 2.5) * 3.0);
       const spinWeightTotal = spinWeights.reduce((sum, weight) => sum + weight, 0);
 
+      const sessionId = ++gradySessionId;
+      if (gradyChaseTimeout) { clearTimeout(gradyChaseTimeout); gradyChaseTimeout = null; }
+      if (gradyResetTimeout) { clearTimeout(gradyResetTimeout); gradyResetTimeout = null; }
       const chase = () => {
+        if (sessionId !== gradySessionId) return;
         document.querySelectorAll('.grady-cell.chasing').forEach(el => el.classList.remove('chasing'));
         const currentSlotId = GRADY_ORDER[step % GRADY_ORDER.length];
         const cell = document.getElementById(`gradySlot-${currentSlotId}`);
@@ -3587,12 +3571,12 @@
         playGradySpinSound(step, totalSteps);
 
         if (step >= totalSteps) {
-          finishGradyDraw(winnerSlotId);
+          finishGradyDraw(winnerSlotId, sessionId);
           return;
         }
         const delay = spinDuration * spinWeights[step] / spinWeightTotal;
         step++;
-        setTimeout(chase, delay);
+        gradyChaseTimeout = setTimeout(chase, delay);
       };
       chase();
     }
@@ -3636,7 +3620,8 @@
       try { receiveGradyWinnerNotice(JSON.parse(event.newValue)); } catch (_) {}
     });
 
-    function finishGradyDraw(winnerSlotId) {
+    function finishGradyDraw(winnerSlotId, sessionId = gradySessionId) {
+      if (sessionId !== gradySessionId) return;
       gradyPhase = 'highlight';
       document.querySelectorAll('.grady-cell.chasing').forEach(el => el.classList.remove('chasing'));
       const winnerCell = document.getElementById(`gradySlot-${winnerSlotId}`);
@@ -3678,7 +3663,9 @@
       }
 
       // Highlight the winning cell for 4 full seconds (4000ms), then reset for next round
-      setTimeout(() => {
+      gradyResetTimeout = setTimeout(() => {
+        gradyResetTimeout = null;
+        if (sessionId !== gradySessionId) return;
         if (winnerCell) winnerCell.classList.remove('winner-highlight');
         gradyBets = {};
         document.querySelectorAll('.grady-cell.picked').forEach(el => el.classList.remove('picked'));
@@ -3719,7 +3706,7 @@
   <script type="module">
     import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
     import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
-    import { getDatabase, ref, set, push, onValue } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-database.js";
+    import { getDatabase, ref, set, push, onValue, remove } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-database.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyBUNg7K855fdHnmkGD4Fc0TjtjQs6M7IA0",
@@ -3736,6 +3723,90 @@
     const db = getDatabase(firebaseApp);
     const provider = new GoogleAuthProvider();
     window.__firebaseDatabase = db;
+
+    const boothsRef = ref(db, "booths");
+    let syncingFromRemote = false;
+
+    function normalizeRemoteBooths(raw) {
+      if (!raw || typeof raw !== "object") return [];
+      return Object.entries(raw)
+        .map(([key, b]) => ({
+          id: b && b.id != null ? b.id : key,
+          fbKey: key,
+          title: b?.title || "Untitled Booth",
+          host: b?.host || "Host",
+          hostDp: b?.hostDp || "",
+          hostUserId: b?.hostUserId || "",
+          code: b?.code || "",
+          imgUrl: b?.imgUrl || "",
+          status: b?.status || "live",
+          roomColor: b?.roomColor || "#4d1b7a",
+          roomPassword: b?.roomPassword || "",
+          admins: Array.isArray(b?.admins) ? b.admins : [],
+          seats: Array.isArray(b?.seats) ? b.seats : Array(12).fill(null),
+          seatLocks: Array.isArray(b?.seatLocks) ? b.seatLocks : Array(12).fill(false),
+          waitingUsers: Array.isArray(b?.waitingUsers) ? b.waitingUsers : []
+        }))
+        .filter((b) => b.status === "live");
+    }
+
+    onValue(boothsRef, (snapshot) => {
+      const remoteList = normalizeRemoteBooths(snapshot.val());
+      syncingFromRemote = true;
+      state.booths = remoteList;
+      if (state.activeBoothId && !state.booths.some((b) => String(b.id) === String(state.activeBoothId))) {
+        state.activeBoothId = null;
+      }
+      if (typeof renderBooths === "function") renderBooths();
+      syncingFromRemote = false;
+    });
+
+    window.__fbSync = {
+      saveBooth(booth) {
+        if (!booth || booth.id == null || syncingFromRemote) return Promise.resolve();
+        return set(ref(db, `booths/${booth.id}`), {
+          id: booth.id,
+          title: booth.title || "",
+          host: booth.host || "",
+          hostDp: booth.hostDp || "",
+          hostUserId: booth.hostUserId || "",
+          code: booth.code || "",
+          imgUrl: booth.imgUrl || "",
+          status: booth.status || "live",
+          roomColor: booth.roomColor || "#4d1b7a",
+          roomPassword: booth.roomPassword || "",
+          admins: booth.admins || [],
+          seats: booth.seats || Array(12).fill(null),
+          seatLocks: booth.seatLocks || Array(12).fill(false),
+          waitingUsers: booth.waitingUsers || [],
+          updatedAt: Date.now()
+        });
+      },
+      removeBooth(boothId) {
+        if (boothId == null) return Promise.resolve();
+        return remove(ref(db, `booths/${boothId}`));
+      },
+      saveWallet(coinBalance, exchangeBalance) {
+        const uid = auth.currentUser?.uid || state.userId;
+        if (!uid) return Promise.resolve();
+        return set(ref(db, `wallets/${uid}`), {
+          coinBalance: Number(coinBalance) || 0,
+          exchangeBalance: Number(exchangeBalance) || 0,
+          updatedAt: Date.now()
+        });
+      },
+      saveGradyRound(timeLeft, slot, bets, gain) {
+        return push(ref(db, "games/grady/history"), {
+          uid: auth.currentUser?.uid || state.userId,
+          name: state.name,
+          timeLeft,
+          slot: slot ? { id: slot.id, name: slot.name, mult: slot.mult } : null,
+          betsCount: Object.keys(bets || {}).length,
+          gain: Number(gain) || 0,
+          createdAt: Date.now()
+        });
+      }
+    };
     // Handle redirect result on page load so errors are never swallowed silently
     getRedirectResult(auth).catch((error) => {
       if (error) {
@@ -3770,17 +3841,34 @@
       const avatar = document.getElementById('hdrAvatar');
       const login = document.getElementById('googleLoginBtn');
       if (user) {
+        const walletRef = ref(db, `wallets/${user.uid}`);
+        onValue(walletRef, (snap) => {
+          const w = snap.val();
+          if (!w || typeof w !== 'object') return;
+          if (Number.isFinite(Number(w.coinBalance)) && Number(w.coinBalance) >= 0) {
+            state.coinBalance = Number(w.coinBalance);
+            try { localStorage.setItem('sl_coin_balance', String(state.coinBalance)); } catch (_) {}
+          }
+          if (Number.isFinite(Number(w.exchangeBalance)) && Number(w.exchangeBalance) >= 0) {
+            state.exchangeWalletBalance = Number(w.exchangeBalance);
+            try { localStorage.setItem('sl_exchange_wallet_balance', String(state.exchangeWalletBalance)); } catch (_) {}
+          }
+          if (typeof renderCoinBalance === 'function') renderCoinBalance();
+          if (typeof renderGradyBalance === 'function') renderGradyBalance();
+        }, { onlyOnce: true });
         if (name && user.displayName) name.textContent = user.displayName;
         if (avatar) avatar.innerHTML = user.photoURL ? `<img src="${user.photoURL}" alt="Profile">` : 'U';
         if (login) login.textContent = 'Sign out';
         if (user.email?.toLowerCase() === 'yaseenislam419@gmail.com') {
           const owner = document.getElementById('ownerMenuButton');
-          if (owner) owner.querySelector('span:last-child').textContent = 'Admin Panel';
+          const ownerLabel = owner?.querySelector('span:last-child');
+          if (ownerLabel) ownerLabel.textContent = 'Admin Panel';
         }
       } else {
         if (login) login.textContent = 'Google Login';
         const owner = document.getElementById('ownerMenuButton');
-        if (owner) owner.querySelector('span:last-child').textContent = 'Owner Login';
+        const ownerLabel = owner?.querySelector('span:last-child');
+        if (ownerLabel) ownerLabel.textContent = 'Owner Login';
       }
     });
     window.addEventListener('DOMContentLoaded', () => {
@@ -3794,7 +3882,9 @@
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js').catch((err) => {
+        navigator.serviceWorker.register('./sw.js').then((reg) => {
+          reg.update();
+        }).catch((err) => {
           console.warn('SW registration failed:', err);
         });
       });
